@@ -1,0 +1,1697 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src blob: data:; media-src blob:; connect-src 'none'; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';"
+  />
+  <title>ASCII.scanline — Secure Offline Renderer</title>
+  <style>
+    :root {
+      --bg: #070709;
+      --panel: rgba(9, 9, 11, 0.88);
+      --surface: #18181b;
+      --surface-hover: #27272a;
+      --border: rgba(39, 39, 42, 0.9);
+      --border-strong: rgba(82, 82, 91, 0.85);
+      --text: #e4e4e7;
+      --text-muted: #a1a1aa;
+      --text-dim: #71717a;
+      --accent: #fb7185;
+      --accent-glow: rgba(251, 113, 133, 0.5);
+      --radius-lg: 16px;
+      --radius-md: 11px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: var(--font-sans);
+      background-color: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      overflow-x: hidden;
+    }
+
+    ::selection {
+      background: rgba(244, 63, 94, 0.3);
+      color: #fecdd3;
+    }
+
+    .font-mono {
+      font-family: var(--font-mono);
+    }
+
+    .app-shell {
+      width: 100%;
+      max-width: 1080px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 16px;
+    }
+
+    /* Header */
+    .header {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 4px;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .pulse-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 10px var(--accent);
+      animation: pulse 2s ease-in-out infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.55; transform: scale(0.9); }
+    }
+
+    .brand h1 {
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      color: #f4f4f5;
+    }
+
+    .brand h1 span {
+      color: var(--text-dim);
+      font-weight: 400;
+    }
+
+    .header-badges {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .badge {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: #111114;
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+    }
+
+    .badge-secure {
+      color: #4ade80;
+      border-color: rgba(74, 222, 128, 0.25);
+      background: rgba(20, 83, 45, 0.18);
+    }
+
+    /* Viewport */
+    .viewport {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: #000;
+      border-radius: var(--radius-lg);
+      border: 1px solid var(--border);
+      box-shadow: 0 20px 60px -15px rgba(0, 0, 0, 0.9);
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    #asciiCanvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      object-fit: contain;
+    }
+
+    .crt-overlay {
+      position: absolute;
+      inset: 0;
+      background:
+        linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.35) 50%),
+        radial-gradient(circle at center, transparent 58%, rgba(0, 0, 0, 0.65) 100%);
+      background-size: 100% 3px, 100% 100%;
+      pointer-events: none;
+      transition: opacity 0.25s ease;
+    }
+
+    .crt-overlay.hidden-overlay {
+      opacity: 0;
+    }
+
+    .toast {
+      pointer-events: none;
+      position: absolute;
+      top: 14px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: rgba(9, 9, 11, 0.92);
+      border: 1px solid var(--border-strong);
+      font-size: 12px;
+      color: #f4f4f5;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+      opacity: 0;
+      transition: opacity 0.25s ease;
+      white-space: nowrap;
+      z-index: 10;
+    }
+
+    .toast.show {
+      opacity: 1;
+    }
+
+    .rec-indicator {
+      pointer-events: none;
+      position: absolute;
+      top: 14px;
+      right: 14px;
+      display: none;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(127, 29, 29, 0.85);
+      border: 1px solid rgba(248, 113, 113, 0.5);
+      color: #fecaca;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      z-index: 10;
+    }
+
+    .rec-indicator.active {
+      display: flex;
+    }
+
+    .rec-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #ef4444;
+      animation: pulse 1s infinite;
+    }
+
+    /* Fullscreen */
+    #viewportContainer:fullscreen {
+      border-radius: 0;
+      border: none;
+      width: 100vw;
+      height: 100vh;
+    }
+
+    /* Control Dock */
+    .dock {
+      width: 100%;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.6);
+    }
+
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .btn-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .divider {
+      height: 1px;
+      width: 100%;
+      background: var(--border);
+    }
+
+    button {
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 500;
+      padding: 7px 12px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease, color 0.15s ease;
+    }
+
+    button:hover {
+      background: var(--surface-hover);
+    }
+
+    button:active {
+      transform: scale(0.96);
+    }
+
+    button.primary {
+      background: #f4f4f5;
+      color: #09090b;
+      border-color: #f4f4f5;
+      font-weight: 600;
+    }
+
+    button.primary:hover {
+      background: #ffffff;
+    }
+
+    button.active {
+      background: #f4f4f5;
+      color: #09090b;
+      border-color: #f4f4f5;
+      font-weight: 600;
+    }
+
+    button.danger-active {
+      background: #dc2626;
+      color: #ffffff;
+      border-color: #ef4444;
+      font-weight: 600;
+    }
+
+    button:disabled {
+      opacity: 0.4;
+      cursor: not-allowed;
+      transform: none;
+    }
+
+    svg.icon {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+    }
+
+    /* Grids for Sliders & Selects */
+    .grid-4 {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    @media (max-width: 820px) {
+      .grid-4, .grid-3 {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 520px) {
+      .grid-4, .grid-3 {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .control {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .control-label {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--text-muted);
+    }
+
+    .control-val {
+      font-family: var(--font-mono);
+      color: #f4f4f5;
+    }
+
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      background: transparent;
+      cursor: pointer;
+    }
+
+    input[type="range"]::-webkit-slider-runnable-track {
+      height: 4px;
+      border-radius: 999px;
+      background: #27272a;
+    }
+
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      margin-top: -5px;
+      height: 14px;
+      width: 14px;
+      border-radius: 50%;
+      background: #f4f4f5;
+      border: 2px solid #09090b;
+      box-shadow: 0 0 8px rgba(255, 255, 255, 0.28);
+      transition: transform 0.15s ease;
+    }
+
+    input[type="range"]::-webkit-slider-thumb:hover {
+      transform: scale(1.15);
+    }
+
+    select, input[type="text"] {
+      width: 100%;
+      background: #111114;
+      border: 1px solid var(--border-strong);
+      color: var(--text);
+      font-size: 12px;
+      border-radius: var(--radius-md);
+      padding: 7px 10px;
+      outline: none;
+      transition: border-color 0.15s ease;
+    }
+
+    select:focus, input[type="text"]:focus {
+      border-color: #a1a1aa;
+    }
+
+    input[type="text"] {
+      font-family: var(--font-mono);
+    }
+
+    .footer-tip {
+      font-size: 11px;
+      color: var(--text-dim);
+      text-align: center;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+
+    /* =========================================================================
+       INSTRUCTION MODAL & CORNER HELP ICON
+    ========================================================================= */
+    .guide-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(5, 5, 7, 0.78);
+      backdrop-filter: blur(8px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 100;
+      opacity: 1;
+      transition: opacity 0.28s ease;
+    }
+
+    .guide-backdrop.is-hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .guide-modal {
+      width: 100%;
+      max-width: 540px;
+      background: #0d0d11;
+      border: 1px solid var(--border-strong);
+      border-radius: 20px;
+      padding: 28px 28px 24px;
+      box-shadow: 0 28px 80px rgba(0, 0, 0, 0.85);
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      transform: translate(0, 0) scale(1);
+      opacity: 1;
+      transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.26s ease;
+    }
+
+    .guide-backdrop.is-hidden .guide-modal {
+      transform: translate(36vw, 36vh) scale(0.18);
+      opacity: 0;
+    }
+
+    .guide-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .guide-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .guide-title {
+      font-size: 18px;
+      font-weight: 600;
+      color: #f4f4f5;
+      letter-spacing: 0.01em;
+    }
+
+    .guide-subtitle {
+      font-size: 13px;
+      color: var(--text-muted);
+      line-height: 1.5;
+    }
+
+    .guide-steps {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .guide-steps li {
+      display: flex;
+      align-items: flex-start;
+      gap: 12px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: rgba(24, 24, 27, 0.72);
+      border: 1px solid var(--border);
+      font-size: 13px;
+      line-height: 1.45;
+      color: #d4d4d8;
+    }
+
+    .step-num {
+      flex-shrink: 0;
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      background: rgba(251, 113, 133, 0.16);
+      border: 1px solid rgba(251, 113, 133, 0.45);
+      color: #fda4af;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      margin-top: 1px;
+    }
+
+    .guide-steps strong {
+      color: #f4f4f5;
+      font-weight: 600;
+    }
+
+    .guide-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding-top: 4px;
+    }
+
+    .guide-note {
+      font-size: 11px;
+      color: var(--text-dim);
+    }
+
+    .guide-cta {
+      padding: 9px 20px;
+      font-size: 13px;
+    }
+
+    /* Floating Corner Help Icon */
+    .help-fab {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      padding: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: #141418;
+      border: 1px solid var(--border-strong);
+      color: #f4f4f5;
+      font-family: var(--font-mono);
+      font-size: 17px;
+      font-weight: 600;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.75);
+      z-index: 90;
+      opacity: 1;
+      transform: scale(1);
+      transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.25s ease, background 0.15s ease, border-color 0.15s ease;
+    }
+
+    .help-fab:hover {
+      background: #27272a;
+      border-color: var(--accent);
+      transform: scale(1.08);
+    }
+
+    .help-fab.is-hidden {
+      opacity: 0;
+      transform: scale(0.5);
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Startup Instruction Modal -->
+  <div id="guideBackdrop" class="guide-backdrop" role="dialog" aria-modal="true" aria-labelledby="guideTitle">
+    <div class="guide-modal">
+      <div class="guide-header">
+        <div class="guide-title-wrap">
+          <span class="pulse-dot"></span>
+          <h2 id="guideTitle" class="guide-title">How to Use ASCII.scanline</h2>
+        </div>
+        <span class="badge badge-secure">100% Local</span>
+      </div>
+
+      <p class="guide-subtitle">
+        Turn any photo, video, or live webcam feed into crisp ASCII art right in your browser—zero uploads, zero tracking.
+      </p>
+
+      <ol class="guide-steps">
+        <li>
+          <span class="step-num">1</span>
+          <div><strong>Pick a Source:</strong> Click <strong>Upload Media</strong> for an image/video, or <strong>Use Webcam</strong> for live rendering.</div>
+        </li>
+        <li>
+          <span class="step-num">2</span>
+          <div><strong>Style the Output:</strong> Adjust <strong>Density</strong>, <strong>Contrast</strong>, <strong>Brightness</strong>, and <strong>Gamma</strong>, or toggle <strong>CRT</strong>, <strong>Bloom</strong>, <strong>Edges</strong>, and <strong>Dither</strong>.</div>
+        </li>
+        <li>
+          <span class="step-num">3</span>
+          <div><strong>Customize Characters:</strong> Switch <strong>Color Mode</strong> and <strong>Character Ramp</strong> presets, or type your own character ramp.</div>
+        </li>
+        <li>
+          <span class="step-num">4</span>
+          <div><strong>Export Locally:</strong> Use <strong>Save PNG</strong>, <strong>Copy Text</strong>, or <strong>Record</strong> (.webm) to save your work directly to your device.</div>
+        </li>
+      </ol>
+
+      <div class="guide-footer">
+        <span class="guide-note">Re-open anytime via the <strong>?</strong> icon in the corner.</span>
+        <button id="guideCloseBtn" class="primary guide-cta">Start Creating</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Corner Help Icon -->
+  <button id="helpFab" class="help-fab is-hidden" title="How to use ASCII.scanline" aria-label="Open instructions">?</button>
+
+  <main class="app-shell">
+    <!-- Header -->
+    <header class="header">
+      <div class="brand">
+        <span class="pulse-dot"></span>
+        <h1>ASCII<span>.scanline</span></h1>
+      </div>
+      <div class="header-badges">
+        <span class="badge badge-secure" title="Strict CSP active: zero network requests allowed">Offline &bull; CSP Locked</span>
+        <span id="statusBadge" class="badge">Demo: Eyes</span>
+      </div>
+    </header>
+
+    <!-- Viewport -->
+    <section id="viewportContainer" class="viewport">
+      <canvas id="asciiCanvas"></canvas>
+      <div id="crtOverlay" class="crt-overlay hidden-overlay"></div>
+      <div id="toastMsg" class="toast"></div>
+      <div id="recIndicator" class="rec-indicator">
+        <span class="rec-dot"></span>
+        <span>REC</span>
+      </div>
+    </section>
+
+    <!-- Control Dock -->
+    <section class="dock">
+      <!-- Row 1: Sources & Export -->
+      <div class="row">
+        <div class="btn-group">
+          <input type="file" id="mediaUpload" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif,video/*" class="hidden" />
+
+          <button id="uploadBtn" class="primary">
+            <svg class="icon" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12" />
+            </svg>
+            Upload Media
+          </button>
+
+          <button id="webcamBtn">
+            <svg class="icon" style="color:#fb7185" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z" />
+            </svg>
+            <span id="webcamBtnText">Use Webcam</span>
+          </button>
+
+          <button id="flipCamBtn" class="hidden" title="Switch Front/Back Camera">
+            Flip Cam
+          </button>
+
+          <button id="playPauseBtn">
+            <svg id="playPauseIcon" class="icon" fill="currentColor" viewBox="0 0 24 24">
+              <path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>
+            </svg>
+            <span id="playPauseText">Pause</span>
+          </button>
+        </div>
+
+        <div class="btn-group">
+          <button id="savePngBtn" title="Download current frame as PNG">Save PNG</button>
+          <button id="copyTxtBtn" title="Copy raw ASCII text to clipboard">Copy Text</button>
+          <button id="recordBtn" title="Record local WebM video">Record</button>
+          <button id="fullscreenBtn" title="Toggle fullscreen">Fullscreen</button>
+        </div>
+      </div>
+
+      <div class="divider"></div>
+
+      <!-- Row 2: Visual Toggles -->
+      <div class="row">
+        <div class="btn-group">
+          <button id="scanlineBtn">CRT: OFF</button>
+          <button id="bloomBtn">Bloom: OFF</button>
+          <button id="edgeBtn">Edges: OFF</button>
+          <button id="ditherBtn">Dither: OFF</button>
+          <button id="invertBtn">Invert: OFF</button>
+          <button id="mirrorBtn">Mirror: OFF</button>
+        </div>
+        <button id="resetBtn" title="Reset sliders and toggles">Reset</button>
+      </div>
+
+      <div class="divider"></div>
+
+      <!-- Row 3: Image Tuning Sliders -->
+      <div class="grid-4">
+        <div class="control">
+          <div class="control-label">
+            <span>Density</span>
+            <span id="densityVal" class="control-val">200 cols</span>
+          </div>
+          <input type="range" id="densitySlider" min="48" max="200" step="4" value="200" />
+        </div>
+
+        <div class="control">
+          <div class="control-label">
+            <span>Contrast</span>
+            <span id="contrastVal" class="control-val">1.35x</span>
+          </div>
+          <input type="range" id="contrastSlider" min="0.5" max="2.8" step="0.05" value="1.35" />
+        </div>
+
+        <div class="control">
+          <div class="control-label">
+            <span>Brightness</span>
+            <span id="brightnessVal" class="control-val">0.00</span>
+          </div>
+          <input type="range" id="brightnessSlider" min="-0.5" max="0.5" step="0.02" value="0" />
+        </div>
+
+        <div class="control">
+          <div class="control-label">
+            <span>Gamma</span>
+            <span id="gammaVal" class="control-val">1.00</span>
+          </div>
+          <input type="range" id="gammaSlider" min="0.4" max="2.5" step="0.05" value="1.0" />
+        </div>
+      </div>
+
+      <!-- Row 4: Color & Character Ramp -->
+      <div class="grid-3">
+        <div class="control">
+          <label for="colorModeSelect" class="control-label">Color Tint / Mode</label>
+          <select id="colorModeSelect">
+            <option value="white">Classic White</option>
+            <option value="rose">Soft Rose</option>
+            <option value="amber">Classic Amber</option>
+            <option value="green">CRT Green</option>
+            <option value="original" selected>Original Color</option>
+          </select>
+        </div>
+
+        <div class="control">
+          <label for="rampPresetSelect" class="control-label">Character Ramp</label>
+          <select id="rampPresetSelect">
+            <option value="scanline">Scanline ( ..--==++**##%@)</option>
+            <option value="blocks">Blocks ( ░▒▓█)</option>
+            <option value="minimal">Minimal ( .:-=+*#%@)</option>
+            <option value="binary">Binary ( 01)</option>
+            <option value="detailed" selected>Detailed (70 chars)</option>
+            <option value="custom">Custom Ramp</option>
+          </select>
+        </div>
+
+        <div class="control">
+          <label for="customRampInput" class="control-label">Custom Characters (Dark &rarr; Bright)</label>
+          <input type="text" id="customRampInput" value=" .'`^&quot;,:;Il!i&gt;&lt;~+_-?][}{1)(|\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&amp;8%B@$" maxlength="96" spellcheck="false" autocomplete="off" />
+        </div>
+      </div>
+    </section>
+
+    <p class="footer-tip">
+      100% local processing. Webcam automatically shuts off if you switch tabs. Max upload size: 100 MB (SVGs blocked for safety).
+    </p>
+  </main>
+
+  <!-- Hidden elements -->
+  <video id="sourceVideo" class="hidden" playsinline muted loop></video>
+  <img id="sourceImage" class="hidden" alt="Source" />
+  <canvas id="sampleCanvas" class="hidden"></canvas>
+  <canvas id="demoCanvas" class="hidden" width="640" height="360"></canvas>
+
+  <script>
+    (() => {
+      'use strict';
+
+      // =======================================================================
+      // DOM REFERENCES
+      // =======================================================================
+      const guideBackdrop = document.getElementById('guideBackdrop');
+      const guideCloseBtn = document.getElementById('guideCloseBtn');
+      const helpFab = document.getElementById('helpFab');
+
+      const asciiCanvas = document.getElementById('asciiCanvas');
+      const ctx = asciiCanvas.getContext('2d', { alpha: false });
+
+      const sampleCanvas = document.getElementById('sampleCanvas');
+      const sampleCtx = sampleCanvas.getContext('2d', { willReadFrequently: true });
+
+      const demoCanvas = document.getElementById('demoCanvas');
+      const demoCtx = demoCanvas.getContext('2d');
+
+      const sourceVideo = document.getElementById('sourceVideo');
+      const sourceImage = document.getElementById('sourceImage');
+
+      const uploadBtn = document.getElementById('uploadBtn');
+      const mediaUpload = document.getElementById('mediaUpload');
+      const webcamBtn = document.getElementById('webcamBtn');
+      const webcamBtnText = document.getElementById('webcamBtnText');
+      const flipCamBtn = document.getElementById('flipCamBtn');
+      const playPauseBtn = document.getElementById('playPauseBtn');
+      const playPauseIcon = document.getElementById('playPauseIcon');
+      const playPauseText = document.getElementById('playPauseText');
+
+      const savePngBtn = document.getElementById('savePngBtn');
+      const copyTxtBtn = document.getElementById('copyTxtBtn');
+      const recordBtn = document.getElementById('recordBtn');
+      const recIndicator = document.getElementById('recIndicator');
+      const fullscreenBtn = document.getElementById('fullscreenBtn');
+      const viewportContainer = document.getElementById('viewportContainer');
+
+      const scanlineBtn = document.getElementById('scanlineBtn');
+      const crtOverlay = document.getElementById('crtOverlay');
+      const bloomBtn = document.getElementById('bloomBtn');
+      const edgeBtn = document.getElementById('edgeBtn');
+      const ditherBtn = document.getElementById('ditherBtn');
+      const invertBtn = document.getElementById('invertBtn');
+      const mirrorBtn = document.getElementById('mirrorBtn');
+      const resetBtn = document.getElementById('resetBtn');
+
+      const densitySlider = document.getElementById('densitySlider');
+      const densityVal = document.getElementById('densityVal');
+      const contrastSlider = document.getElementById('contrastSlider');
+      const contrastVal = document.getElementById('contrastVal');
+      const brightnessSlider = document.getElementById('brightnessSlider');
+      const brightnessVal = document.getElementById('brightnessVal');
+      const gammaSlider = document.getElementById('gammaSlider');
+      const gammaVal = document.getElementById('gammaVal');
+
+      const colorModeSelect = document.getElementById('colorModeSelect');
+      const rampPresetSelect = document.getElementById('rampPresetSelect');
+      const customRampInput = document.getElementById('customRampInput');
+      const statusBadge = document.getElementById('statusBadge');
+      const toastMsg = document.getElementById('toastMsg');
+
+      // =======================================================================
+      // CONSTANTS & DEFAULT STATE
+      // =======================================================================
+      const MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // 100 MB cap
+      const ALLOWED_IMAGE_TYPES = new Set([
+        'image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/bmp', 'image/avif'
+      ]);
+
+      const RAMP_PRESETS = {
+        scanline: '   ..--==++**##%@',
+        blocks: ' ░▒▓█',
+        minimal: ' .:-=+*#%@',
+        binary: ' 01',
+        detailed: " .'`^\",:;Il!i><~+_-?][}{1)(|\\/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$"
+      };
+
+      const DEFAULTS = {
+        density: 200,
+        contrast: 1.35,
+        brightness: 0,
+        gamma: 1.0,
+        colorMode: 'original',
+        rampKey: 'detailed',
+        ramp: RAMP_PRESETS.detailed,
+        scanlines: false,
+        bloom: false,
+        edges: false,
+        dither: false,
+        invert: false,
+        mirror: false
+      };
+
+      const COLOR_PALETTES = {
+        white: '#f4f4f5',
+        rose: '#fda4af',
+        amber: '#fbbf24',
+        green: '#4ade80'
+      };
+
+      // 4x4 Bayer ordered dithering matrix (normalized -0.5..0.5)
+      const BAYER_4X4 = [
+         0,  8,  2, 10,
+        12,  4, 14,  6,
+         3, 11,  1,  9,
+        15,  7, 13,  5
+      ].map(v => (v / 16) - 0.5);
+
+      const state = {
+        sourceType: 'demo', // 'demo' | 'image' | 'video' | 'webcam'
+        isPlaying: true,
+        density: DEFAULTS.density,
+        contrast: DEFAULTS.contrast,
+        brightness: DEFAULTS.brightness,
+        gamma: DEFAULTS.gamma,
+        colorMode: DEFAULTS.colorMode,
+        ramp: DEFAULTS.ramp,
+        scanlines: DEFAULTS.scanlines,
+        bloom: DEFAULTS.bloom,
+        edges: DEFAULTS.edges,
+        dither: DEFAULTS.dither,
+        invert: DEFAULTS.invert,
+        mirror: DEFAULTS.mirror,
+        facingMode: 'user',
+        webcamStream: null,
+        activeObjectUrl: null,
+        animationId: null,
+        lastTimestamp: 0,
+        demoTime: 0,
+        lastAsciiText: '',
+        mediaRecorder: null,
+        recordedChunks: []
+      };
+
+      // =======================================================================
+      // INSTRUCTION MODAL <-> CORNER ICON
+      // =======================================================================
+      function openGuide() {
+        guideBackdrop.classList.remove('is-hidden');
+        helpFab.classList.add('is-hidden');
+      }
+
+      function closeGuide() {
+        guideBackdrop.classList.add('is-hidden');
+        helpFab.classList.remove('is-hidden');
+      }
+
+      guideCloseBtn.addEventListener('click', closeGuide);
+      helpFab.addEventListener('click', openGuide);
+
+      guideBackdrop.addEventListener('click', (e) => {
+        if (e.target === guideBackdrop) closeGuide();
+      });
+
+      window.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !guideBackdrop.classList.contains('is-hidden')) {
+          closeGuide();
+        }
+      });
+
+      // =======================================================================
+      // UTILITIES & SECURITY HELPERS
+      // =======================================================================
+      let toastTimeout = null;
+      function showToast(message) {
+        toastMsg.textContent = message;
+        toastMsg.classList.add('show');
+        clearTimeout(toastTimeout);
+        toastTimeout = setTimeout(() => toastMsg.classList.remove('show'), 2600);
+      }
+
+      function revokeActiveObjectUrl() {
+        if (state.activeObjectUrl) {
+          URL.revokeObjectURL(state.activeObjectUrl);
+          state.activeObjectUrl = null;
+        }
+      }
+
+      function stopWebcam() {
+        if (state.webcamStream) {
+          state.webcamStream.getTracks().forEach(track => track.stop());
+          state.webcamStream = null;
+        }
+        sourceVideo.srcObject = null;
+        webcamBtnText.textContent = 'Use Webcam';
+        flipCamBtn.classList.add('hidden');
+      }
+
+      function stopAnimationLoop() {
+        if (state.animationId !== null) {
+          cancelAnimationFrame(state.animationId);
+          state.animationId = null;
+        }
+      }
+
+      function startAnimationLoop() {
+        if (state.animationId === null && state.sourceType !== 'image') {
+          state.lastTimestamp = performance.now();
+          state.animationId = requestAnimationFrame(animate);
+        }
+      }
+
+      function requestStaticRender() {
+        if (state.sourceType === 'image' || !state.isPlaying) {
+          renderAsciiFrame();
+        }
+      }
+
+      function resizeDisplayCanvas() {
+        const rect = viewportContainer.getBoundingClientRect();
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const targetW = Math.max(320, Math.floor(rect.width * dpr));
+        const targetH = Math.max(180, Math.floor(rect.height * dpr));
+        if (asciiCanvas.width !== targetW || asciiCanvas.height !== targetH) {
+          asciiCanvas.width = targetW;
+          asciiCanvas.height = targetH;
+          requestStaticRender();
+        }
+      }
+
+      // =======================================================================
+      // BUILT-IN ANIMATED EYES DEMO (Delta-Time Synced)
+      // =======================================================================
+      function renderDemoFrame(t) {
+        const w = demoCanvas.width;
+        const h = demoCanvas.height;
+
+        const bg = demoCtx.createRadialGradient(w / 2, h / 2, 40, w / 2, h / 2, w * 0.65);
+        bg.addColorStop(0, '#2a2225');
+        bg.addColorStop(1, '#040405');
+        demoCtx.fillStyle = bg;
+        demoCtx.fillRect(0, 0, w, h);
+
+        const blinkCycle = t % 4.6;
+        let openness = 1;
+        if (blinkCycle > 4.25) {
+          const p = (blinkCycle - 4.25) / 0.35;
+          openness = Math.abs(Math.cos(p * Math.PI));
+        }
+
+        const gazeX = Math.sin(t * 0.65) * 14;
+        const gazeY = Math.cos(t * 0.45) * 4;
+
+        const drawEye = (cx, cy, mirror) => {
+          demoCtx.save();
+          demoCtx.translate(cx, cy);
+          if (mirror) demoCtx.scale(-1, 1);
+
+          const socket = demoCtx.createRadialGradient(0, 0, 12, 0, 0, 110);
+          socket.addColorStop(0, 'rgba(215, 200, 205, 0.38)');
+          socket.addColorStop(0.55, 'rgba(110, 95, 100, 0.16)');
+          socket.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          demoCtx.fillStyle = socket;
+          demoCtx.beginPath();
+          demoCtx.ellipse(0, 0, 110, 62, 0, 0, Math.PI * 2);
+          demoCtx.fill();
+
+          demoCtx.strokeStyle = 'rgba(20, 15, 18, 0.9)';
+          demoCtx.lineWidth = 14;
+          demoCtx.lineCap = 'round';
+          demoCtx.beginPath();
+          demoCtx.moveTo(-78, -56);
+          demoCtx.quadraticCurveTo(0, -82, 82, -52);
+          demoCtx.stroke();
+
+          demoCtx.strokeStyle = 'rgba(220, 205, 210, 0.35)';
+          demoCtx.lineWidth = 6;
+          demoCtx.beginPath();
+          demoCtx.moveTo(-60, -40);
+          demoCtx.quadraticCurveTo(0, -60, 64, -36);
+          demoCtx.stroke();
+
+          const eyeH = 34 * Math.max(0.06, openness);
+          demoCtx.beginPath();
+          demoCtx.moveTo(-68, 0);
+          demoCtx.quadraticCurveTo(0, -eyeH * 1.45, 68, 2);
+          demoCtx.quadraticCurveTo(0, eyeH * 1.25, -68, 0);
+          demoCtx.closePath();
+
+          const sclera = demoCtx.createRadialGradient(0, 0, 8, 0, 0, 72);
+          sclera.addColorStop(0, '#f8fafc');
+          sclera.addColorStop(0.7, '#d4d4d8');
+          sclera.addColorStop(1, '#52525b');
+          demoCtx.fillStyle = sclera;
+          demoCtx.fill();
+
+          demoCtx.save();
+          demoCtx.clip();
+
+          const ix = mirror ? -gazeX : gazeX;
+          const iy = gazeY;
+          const irisGrad = demoCtx.createRadialGradient(ix, iy, 6, ix, iy, 30);
+          irisGrad.addColorStop(0, '#09090b');
+          irisGrad.addColorStop(0.32, '#27272a');
+          irisGrad.addColorStop(0.65, '#a1a1aa');
+          irisGrad.addColorStop(0.9, '#3f3f46');
+          irisGrad.addColorStop(1, '#09090b');
+          demoCtx.fillStyle = irisGrad;
+          demoCtx.beginPath();
+          demoCtx.arc(ix, iy, 28, 0, Math.PI * 2);
+          demoCtx.fill();
+
+          demoCtx.fillStyle = '#000';
+          demoCtx.beginPath();
+          demoCtx.arc(ix, iy, 12, 0, Math.PI * 2);
+          demoCtx.fill();
+
+          demoCtx.fillStyle = '#ffffff';
+          demoCtx.beginPath();
+          demoCtx.arc(ix - 9, iy - 9, 5.5, 0, Math.PI * 2);
+          demoCtx.fill();
+
+          demoCtx.fillStyle = 'rgba(255,255,255,0.6)';
+          demoCtx.beginPath();
+          demoCtx.arc(ix + 10, iy + 8, 2.5, 0, Math.PI * 2);
+          demoCtx.fill();
+
+          demoCtx.restore();
+
+          demoCtx.strokeStyle = 'rgba(5, 5, 6, 0.95)';
+          demoCtx.lineWidth = 6;
+          demoCtx.beginPath();
+          demoCtx.moveTo(-70, 0);
+          demoCtx.quadraticCurveTo(0, -eyeH * 1.48, 70, 2);
+          demoCtx.stroke();
+
+          demoCtx.restore();
+        };
+
+        drawEye(w * 0.31, h * 0.49, false);
+        drawEye(w * 0.69, h * 0.49, true);
+
+        const bridge = demoCtx.createLinearGradient(w * 0.46, 0, w * 0.54, 0);
+        bridge.addColorStop(0, 'rgba(0,0,0,0)');
+        bridge.addColorStop(0.5, 'rgba(220,210,215,0.22)');
+        bridge.addColorStop(1, 'rgba(0,0,0,0)');
+        demoCtx.fillStyle = bridge;
+        demoCtx.fillRect(w * 0.45, h * 0.42, w * 0.1, h * 0.42);
+      }
+
+      // =======================================================================
+      // CORE ASCII RENDERING ENGINE
+      // =======================================================================
+      function renderAsciiFrame() {
+        let sourceEl = null;
+        let srcW = 0;
+        let srcH = 0;
+
+        if (state.sourceType === 'demo') {
+          sourceEl = demoCanvas;
+          srcW = demoCanvas.width;
+          srcH = demoCanvas.height;
+        } else if (state.sourceType === 'image') {
+          if (!sourceImage.complete || sourceImage.naturalWidth === 0) return;
+          sourceEl = sourceImage;
+          srcW = sourceImage.naturalWidth;
+          srcH = sourceImage.naturalHeight;
+        } else if (state.sourceType === 'video' || state.sourceType === 'webcam') {
+          if (sourceVideo.readyState < 2) return;
+          sourceEl = sourceVideo;
+          srcW = sourceVideo.videoWidth;
+          srcH = sourceVideo.videoHeight;
+        }
+
+        if (!sourceEl || !srcW || !srcH) return;
+
+        const outW = asciiCanvas.width;
+        const outH = asciiCanvas.height;
+        const cols = state.density;
+        const charAspect = 0.52;
+        const srcAspect = srcW / srcH;
+        const rows = Math.max(12, Math.floor((cols / srcAspect) * charAspect));
+
+        if (sampleCanvas.width !== cols || sampleCanvas.height !== rows) {
+          sampleCanvas.width = cols;
+          sampleCanvas.height = rows;
+        }
+
+        // Mirror logic: webcam defaults to mirrored unless toggled
+        const shouldMirror = state.sourceType === 'webcam' ? !state.mirror : state.mirror;
+        sampleCtx.save();
+        if (shouldMirror) {
+          sampleCtx.translate(cols, 0);
+          sampleCtx.scale(-1, 1);
+        }
+        sampleCtx.drawImage(sourceEl, 0, 0, cols, rows);
+        sampleCtx.restore();
+
+        const imgData = sampleCtx.getImageData(0, 0, cols, rows).data;
+
+        // Precompute grayscale luminance buffer
+        const total = cols * rows;
+        const lumBuf = new Float32Array(total);
+        const invGamma = 1 / state.gamma;
+        const contrast = state.contrast;
+        const brightness = state.brightness;
+
+        for (let i = 0; i < total; i++) {
+          const idx = i * 4;
+          let l = (0.299 * imgData[idx] + 0.587 * imgData[idx + 1] + 0.114 * imgData[idx + 2]) / 255;
+          l = Math.pow(Math.max(0, l), invGamma);
+          l = (l - 0.5) * contrast + 0.5 + brightness;
+          lumBuf[i] = Math.max(0, Math.min(1, l));
+        }
+
+        // Optional Sobel Edge Detection
+        let finalLum = lumBuf;
+        if (state.edges) {
+          const edgeBuf = new Float32Array(total);
+          for (let y = 1; y < rows - 1; y++) {
+            for (let x = 1; x < cols - 1; x++) {
+              const tl = lumBuf[(y - 1) * cols + (x - 1)];
+              const tc = lumBuf[(y - 1) * cols + x];
+              const tr = lumBuf[(y - 1) * cols + (x + 1)];
+              const ml = lumBuf[y * cols + (x - 1)];
+              const mr = lumBuf[y * cols + (x + 1)];
+              const bl = lumBuf[(y + 1) * cols + (x - 1)];
+              const bc = lumBuf[(y + 1) * cols + x];
+              const br = lumBuf[(y + 1) * cols + (x + 1)];
+
+              const gx = -tl + tr - 2 * ml + 2 * mr - bl + br;
+              const gy = -tl - 2 * tc - tr + bl + 2 * bc + br;
+              const mag = Math.min(1, Math.sqrt(gx * gx + gy * gy) * 1.4);
+              edgeBuf[y * cols + x] = mag;
+            }
+          }
+          finalLum = edgeBuf;
+        }
+
+        // Clear output canvas
+        ctx.shadowBlur = 0;
+        ctx.fillStyle = '#050506';
+        ctx.fillRect(0, 0, outW, outH);
+
+        const cellW = outW / cols;
+        const cellH = outH / rows;
+        const fontSize = Math.min(cellH * 1.18, cellW * 1.9);
+
+        ctx.font = `600 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
+        ctx.textBaseline = 'top';
+        ctx.textAlign = 'left';
+
+        const drawW = cols * cellW;
+        const drawH = rows * cellH;
+        const offsetX = (outW - drawW) / 2;
+        const offsetY = (outH - drawH) / 2;
+
+        const isOriginal = state.colorMode === 'original';
+        const monoColor = COLOR_PALETTES[state.colorMode] || '#f4f4f5';
+        const ramp = state.ramp.length >= 2 ? state.ramp : DEFAULTS.ramp;
+        const rampMax = ramp.length - 1;
+        const invert = state.invert;
+        const dither = state.dither;
+
+        if (!isOriginal) {
+          ctx.fillStyle = monoColor;
+          if (state.bloom) {
+            ctx.shadowColor = monoColor;
+            ctx.shadowBlur = Math.max(4, fontSize * 0.55);
+          }
+        }
+
+        const textLines = new Array(rows);
+
+        for (let y = 0; y < rows; y++) {
+          const py = offsetY + y * cellH;
+          let rowStr = '';
+
+          if (!isOriginal) {
+            for (let x = 0; x < cols; x++) {
+              let lum = finalLum[y * cols + x];
+              if (invert) lum = 1 - lum;
+              if (dither) {
+                lum += BAYER_4X4[(y & 3) * 4 + (x & 3)] * (1 / rampMax);
+              }
+              lum = Math.max(0, Math.min(1, lum));
+              rowStr += ramp[Math.floor(lum * rampMax)];
+            }
+            ctx.fillText(rowStr, offsetX, py);
+          } else {
+            for (let x = 0; x < cols; x++) {
+              let lum = finalLum[y * cols + x];
+              if (invert) lum = 1 - lum;
+              if (dither) {
+                lum += BAYER_4X4[(y & 3) * 4 + (x & 3)] * (1 / rampMax);
+              }
+              lum = Math.max(0, Math.min(1, lum));
+              const charIdx = Math.floor(lum * rampMax);
+              const ch = ramp[charIdx];
+              rowStr += ch;
+
+              if (charIdx === 0 && ch === ' ') continue;
+              const idx = (y * cols + x) * 4;
+              ctx.fillStyle = `rgb(${imgData[idx]},${imgData[idx + 1]},${imgData[idx + 2]})`;
+              ctx.fillText(ch, offsetX + x * cellW, py);
+            }
+          }
+          textLines[y] = rowStr;
+        }
+
+        ctx.shadowBlur = 0;
+        state.lastAsciiText = textLines.join('\n');
+      }
+
+      function animate(now) {
+        const dt = Math.min(0.1, (now - state.lastTimestamp) / 1000);
+        state.lastTimestamp = now;
+
+        if (state.sourceType === 'demo' && state.isPlaying) {
+          state.demoTime += dt;
+          renderDemoFrame(state.demoTime);
+        }
+
+        renderAsciiFrame();
+
+        if (state.sourceType !== 'image') {
+          state.animationId = requestAnimationFrame(animate);
+        } else {
+          state.animationId = null;
+        }
+      }
+
+      // =======================================================================
+      // MEDIA SOURCES & PRIVACY SAFEGUARDS
+      // =======================================================================
+      function updatePlayPauseUI() {
+        const isStatic = state.sourceType === 'image';
+        playPauseBtn.disabled = isStatic;
+        if (state.isPlaying) {
+          playPauseText.textContent = 'Pause';
+          playPauseIcon.innerHTML = '<path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>';
+        } else {
+          playPauseText.textContent = 'Play';
+          playPauseIcon.innerHTML = '<path d="M8 5v14l11-7z"/>';
+        }
+      }
+
+      uploadBtn.addEventListener('click', () => mediaUpload.click());
+
+      mediaUpload.addEventListener('change', (e) => {
+        const file = e.target.files && e.target.files[0];
+        mediaUpload.value = '';
+        if (!file) return;
+
+        if (file.size > MAX_UPLOAD_BYTES) {
+          showToast('File too large (max 100 MB)');
+          return;
+        }
+
+        const isAllowedImage = ALLOWED_IMAGE_TYPES.has(file.type);
+        const isAllowedVideo = file.type.startsWith('video/');
+
+        if (!isAllowedImage && !isAllowedVideo) {
+          showToast('Unsupported or blocked file type');
+          return;
+        }
+
+        stopWebcam();
+        revokeActiveObjectUrl();
+        const url = URL.createObjectURL(file);
+        state.activeObjectUrl = url;
+
+        if (isAllowedImage) {
+          sourceVideo.pause();
+          stopAnimationLoop();
+          sourceImage.onload = () => {
+            state.sourceType = 'image';
+            updatePlayPauseUI();
+            statusBadge.textContent = `Image: ${file.name.slice(0, 18)}`;
+            renderAsciiFrame();
+            showToast('Image loaded (zero-CPU static mode)');
+          };
+          sourceImage.onerror = () => {
+            revokeActiveObjectUrl();
+            showToast('Failed to decode image');
+          };
+          sourceImage.src = url;
+        } else {
+          sourceVideo.src = url;
+          sourceVideo.play().then(() => {
+            state.sourceType = 'video';
+            state.isPlaying = true;
+            updatePlayPauseUI();
+            statusBadge.textContent = `Video: ${file.name.slice(0, 18)}`;
+            startAnimationLoop();
+            showToast('Video playing');
+          }).catch(() => {
+            revokeActiveObjectUrl();
+            showToast('Could not play this video file');
+          });
+        }
+      });
+
+      async function startWebcam(facingMode) {
+        try {
+          stopWebcam();
+          revokeActiveObjectUrl();
+          const stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode, width: { ideal: 1280 }, height: { ideal: 720 } },
+            audio: false
+          });
+          state.webcamStream = stream;
+          state.facingMode = facingMode;
+          sourceVideo.srcObject = stream;
+          await sourceVideo.play();
+          state.sourceType = 'webcam';
+          state.isPlaying = true;
+          updatePlayPauseUI();
+          webcamBtnText.textContent = 'Stop Webcam';
+          flipCamBtn.classList.remove('hidden');
+          statusBadge.textContent = 'Live: Webcam';
+          startAnimationLoop();
+          showToast('Webcam active (local only)');
+        } catch {
+          showToast('Webcam access denied or unavailable');
+        }
+      }
+
+      webcamBtn.addEventListener('click', () => {
+        if (state.sourceType === 'webcam') {
+          stopWebcam();
+          state.sourceType = 'demo';
+          state.isPlaying = true;
+          updatePlayPauseUI();
+          statusBadge.textContent = 'Demo: Eyes';
+          startAnimationLoop();
+          showToast('Webcam stopped');
+          return;
+        }
+        startWebcam(state.facingMode);
+      });
+
+      flipCamBtn.addEventListener('click', () => {
+        if (state.sourceType !== 'webcam') return;
+        const nextFacing = state.facingMode === 'user' ? 'environment' : 'user';
+        startWebcam(nextFacing);
+      });
+
+      // Auto-shutoff webcam when tab is hidden for privacy
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden && state.sourceType === 'webcam') {
+          stopWebcam();
+          state.sourceType = 'demo';
+          statusBadge.textContent = 'Demo: Eyes';
+          showToast('Webcam stopped for privacy while tab was hidden');
+        }
+      });
+
+      window.addEventListener('beforeunload', () => {
+        stopWebcam();
+        revokeActiveObjectUrl();
+      });
+
+      // =======================================================================
+      // EXPORT & RECORDING (100% LOCAL)
+      // =======================================================================
+      savePngBtn.addEventListener('click', () => {
+        asciiCanvas.toBlob((blob) => {
+          if (!blob) return;
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `ascii-scanline-${Date.now()}.png`;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+          showToast('PNG saved');
+        }, 'image/png');
+      });
+
+      copyTxtBtn.addEventListener('click', async () => {
+        if (!state.lastAsciiText) return;
+        try {
+          await navigator.clipboard.writeText(state.lastAsciiText);
+          showToast('ASCII text copied to clipboard');
+        } catch {
+          showToast('Clipboard access blocked by browser');
+        }
+      });
+
+      recordBtn.addEventListener('click', () => {
+        if (state.mediaRecorder && state.mediaRecorder.state === 'recording') {
+          state.mediaRecorder.stop();
+          return;
+        }
+
+        if (typeof MediaRecorder === 'undefined' || !asciiCanvas.captureStream) {
+          showToast('Recording not supported in this browser');
+          return;
+        }
+
+        try {
+          const stream = asciiCanvas.captureStream(30);
+          const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+            ? 'video/webm;codecs=vp9'
+            : 'video/webm';
+          const recorder = new MediaRecorder(stream, { mimeType });
+          state.recordedChunks = [];
+
+          recorder.ondataavailable = (e) => {
+            if (e.data && e.data.size > 0) state.recordedChunks.push(e.data);
+          };
+
+          recorder.onstop = () => {
+            const blob = new Blob(state.recordedChunks, { type: 'video/webm' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `ascii-scanline-${Date.now()}.webm`;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1500);
+            state.mediaRecorder = null;
+            recordBtn.textContent = 'Record';
+            recordBtn.classList.remove('danger-active');
+            recIndicator.classList.remove('active');
+            showToast('Recording saved (.webm)');
+          };
+
+          recorder.start();
+          state.mediaRecorder = recorder;
+          recordBtn.textContent = 'Stop Rec';
+          recordBtn.classList.add('danger-active');
+          recIndicator.classList.add('active');
+          showToast('Recording started');
+        } catch {
+          showToast('Could not start recording');
+        }
+      });
+
+      // =======================================================================
+      // CONTROLS & TOGGLES
+      // =======================================================================
+      playPauseBtn.addEventListener('click', () => {
+        if (state.sourceType === 'image') return;
+        state.isPlaying = !state.isPlaying;
+        if (state.sourceType === 'video' || state.sourceType === 'webcam') {
+          if (state.isPlaying) sourceVideo.play();
+          else sourceVideo.pause();
+        }
+        updatePlayPauseUI();
+      });
+
+      function setToggleBtn(btn, isOn, label) {
+        btn.textContent = `${label}: ${isOn ? 'ON' : 'OFF'}`;
+        btn.classList.toggle('active', isOn);
+      }
+
+      scanlineBtn.addEventListener('click', () => {
+        state.scanlines = !state.scanlines;
+        crtOverlay.classList.toggle('hidden-overlay', !state.scanlines);
+        setToggleBtn(scanlineBtn, state.scanlines, 'CRT');
+      });
+
+      bloomBtn.addEventListener('click', () => {
+        state.bloom = !state.bloom;
+        setToggleBtn(bloomBtn, state.bloom, 'Bloom');
+        requestStaticRender();
+      });
+
+      edgeBtn.addEventListener('click', () => {
+        state.edges = !state.edges;
+        setToggleBtn(edgeBtn, state.edges, 'Edges');
+        requestStaticRender();
+      });
+
+      ditherBtn.addEventListener('click', () => {
+        state.dither = !state.dither;
+        setToggleBtn(ditherBtn, state.dither, 'Dither');
+        requestStaticRender();
+      });
+
+      invertBtn.addEventListener('click', () => {
+        state.invert = !state.invert;
+        setToggleBtn(invertBtn, state.invert, 'Invert');
+        requestStaticRender();
+      });
+
+      mirrorBtn.addEventListener('click', () => {
+        state.mirror = !state.mirror;
+        setToggleBtn(mirrorBtn, state.mirror, 'Mirror');
+        requestStaticRender();
+      });
+
+      densitySlider.addEventListener('input', (e) => {
+        state.density = parseInt(e.target.value, 10);
+        densityVal.textContent = `${state.density} cols`;
+        requestStaticRender();
+      });
+
+      contrastSlider.addEventListener('input', (e) => {
+        state.contrast = parseFloat(e.target.value);
+        contrastVal.textContent = `${state.contrast.toFixed(2)}x`;
+        requestStaticRender();
+      });
+
+      brightnessSlider.addEventListener('input', (e) => {
+        state.brightness = parseFloat(e.target.value);
+        brightnessVal.textContent = state.brightness.toFixed(2);
+        requestStaticRender();
+      });
+
+      gammaSlider.addEventListener('input', (e) => {
+        state.gamma = parseFloat(e.target.value);
+        gammaVal.textContent = state.gamma.toFixed(2);
+        requestStaticRender();
+      });
+
+      colorModeSelect.addEventListener('change', (e) => {
+        state.colorMode = e.target.value;
+        requestStaticRender();
+      });
+
+      rampPresetSelect.addEventListener('change', (e) => {
+        const key = e.target.value;
+        if (key !== 'custom' && RAMP_PRESETS[key]) {
+          state.ramp = RAMP_PRESETS[key];
+          customRampInput.value = state.ramp;
+          requestStaticRender();
+        }
+      });
+
+      customRampInput.addEventListener('input', (e) => {
+        const val = e.target.value;
+        rampPresetSelect.value = 'custom';
+        if (val.length >= 2) {
+          state.ramp = val;
+          requestStaticRender();
+        }
+      });
+
+      resetBtn.addEventListener('click', () => {
+        state.density = DEFAULTS.density;
+        state.contrast = DEFAULTS.contrast;
+        state.brightness = DEFAULTS.brightness;
+        state.gamma = DEFAULTS.gamma;
+        state.colorMode = DEFAULTS.colorMode;
+        state.ramp = DEFAULTS.ramp;
+        state.scanlines = DEFAULTS.scanlines;
+        state.bloom = DEFAULTS.bloom;
+        state.edges = DEFAULTS.edges;
+        state.dither = DEFAULTS.dither;
+        state.invert = DEFAULTS.invert;
+        state.mirror = DEFAULTS.mirror;
+
+        densitySlider.value = DEFAULTS.density;
+        densityVal.textContent = `${DEFAULTS.density} cols`;
+        contrastSlider.value = DEFAULTS.contrast;
+        contrastVal.textContent = `${DEFAULTS.contrast.toFixed(2)}x`;
+        brightnessSlider.value = DEFAULTS.brightness;
+        brightnessVal.textContent = DEFAULTS.brightness.toFixed(2);
+        gammaSlider.value = DEFAULTS.gamma;
+        gammaVal.textContent = DEFAULTS.gamma.toFixed(2);
+        colorModeSelect.value = DEFAULTS.colorMode;
+        rampPresetSelect.value = DEFAULTS.rampKey;
+        customRampInput.value = DEFAULTS.ramp;
+
+        crtOverlay.classList.toggle('hidden-overlay', !DEFAULTS.scanlines);
+        setToggleBtn(scanlineBtn, DEFAULTS.scanlines, 'CRT');
+        setToggleBtn(bloomBtn, DEFAULTS.bloom, 'Bloom');
+        setToggleBtn(edgeBtn, DEFAULTS.edges, 'Edges');
+        setToggleBtn(ditherBtn, DEFAULTS.dither, 'Dither');
+        setToggleBtn(invertBtn, DEFAULTS.invert, 'Invert');
+        setToggleBtn(mirrorBtn, DEFAULTS.mirror, 'Mirror');
+
+        requestStaticRender();
+        showToast('Settings reset to defaults');
+      });
+
+      fullscreenBtn.addEventListener('click', () => {
+        if (!document.fullscreenElement) {
+          viewportContainer.requestFullscreen?.().catch(() => {
+            showToast('Fullscreen not supported');
+          });
+        } else {
+          document.exitFullscreen?.();
+        }
+      });
+
+      window.addEventListener('resize', resizeDisplayCanvas);
+
+      // Boot
+      window.addEventListener('load', () => {
+        resizeDisplayCanvas();
+        renderDemoFrame(0);
+        startAnimationLoop();
+      });
+    })();
+  </script>
+</body>
+</html>
